@@ -1,7 +1,7 @@
 /*
  * AI 비서실 대시보드 (ai-office-web) — 의존성 없는 순수 자바스크립트
  *
- * - Google Sign-In 게이트: 세션 토큰은 sessionStorage 에만 저장, HTTP 401 이면 자동 로그아웃
+ * - Google Sign-In 게이트: 세션 토큰은 localStorage 에 저장(30일 자동 로그인 유지), HTTP 401 이면 자동 로그아웃
  * - 탭 1 '비서실 지시': 1회 질문 전용 — 대상(전체/뮤즈/피클/제미나이)만 고르고 지시
  *     전체 = 3명 병렬(Promise.allSettled) · 25초 폴링으로 답변 수신, 화면에 표시하자마자 ack
  * - 탭 2 '에이전트 채팅방': 입력창 + [1회 질문 / 자동 회의]
@@ -179,11 +179,13 @@
     return data || {};
   }
 
-  // ================================================================ 세션 (sessionStorage 전용)
+  // ================================================================ 세션 (localStorage — 30일 자동 로그인 유지)
   function saveSession(session) {
     state.session = session;
     try {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      // 이전 버전(sessionStorage)에 남아 있던 세션은 정리
+      sessionStorage.removeItem(SESSION_KEY);
     } catch (_) {
       /* 저장소를 막은 브라우저면 메모리 세션만 사용 */
     }
@@ -191,14 +193,19 @@
 
   function loadSession() {
     try {
-      const raw = sessionStorage.getItem(SESSION_KEY);
+      // 이전 버전(sessionStorage 저장) 세션이 있으면 localStorage 로 옮겨 30일 유지
+      let raw = localStorage.getItem(SESSION_KEY);
+      const legacy = sessionStorage.getItem(SESSION_KEY);
+      if (legacy && !raw) raw = legacy;
+      if (legacy) sessionStorage.removeItem(SESSION_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.token) return null;
       if (parsed.expiresAt && Date.now() > Number(parsed.expiresAt)) {
-        sessionStorage.removeItem(SESSION_KEY);
+        localStorage.removeItem(SESSION_KEY);
         return null;
       }
+      localStorage.setItem(SESSION_KEY, raw);
       return parsed;
     } catch (_) {
       return null;
@@ -208,6 +215,7 @@
   function clearSession() {
     state.session = null;
     try {
+      localStorage.removeItem(SESSION_KEY);
       sessionStorage.removeItem(SESSION_KEY);
     } catch (_) {
       /* ignore */
@@ -1035,7 +1043,7 @@
       .then((data) => {
         const expiresAt = data.expires_at
           ? Date.parse(data.expires_at)
-          : Date.now() + Number(data.expires_in || 86400) * 1000;
+          : Date.now() + Number(data.expires_in || 720 * 3600) * 1000;
         saveSession({ token: data.session_token, email: data.email, expiresAt: expiresAt });
         enterApp();
       })

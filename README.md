@@ -33,8 +33,8 @@ window.AI_OFFICE_CONFIG = {
 
 ### 🔐 Google 로그인 게이트
 
-- Google Identity Services 로 로그인 → ID 토큰을 `POST /api/auth/google` 로 보내 **24시간 세션 토큰** 수령
-- 세션 토큰은 **`sessionStorage` 에만** 저장 (탭을 닫으면 사라짐, `localStorage` 사용 안 함)
+- Google Identity Services 로 로그인 → ID 토큰을 `POST /api/auth/google` 로 보내 **30일 세션 토큰** 수령
+- 세션 토큰은 **`localStorage` 에** 저장 (브라우저를 닫았다 다시 열어도 30일 동안 자동 로그인 유지, 로그아웃·만료 시 삭제)
 - API 가 **HTTP 401** 을 돌려주면 자동 로그아웃 → 로그인 화면으로 이동
 - 허용 목록(`ALLOWED_EMAILS`)에 없는 계정은 403 안내
 
