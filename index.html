@@ -46,7 +46,7 @@
       <button type="button" class="tab" id="tabbtn-room" role="tab" aria-selected="false" aria-controls="tab-room">💬 에이전트 채팅방</button>
     </nav>
 
-    <!-- 탭 1: 비서실 지시 -->
+    <!-- 탭 1: 비서실 지시 (1회 질문 전용) -->
     <section id="tab-directives" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-directives">
       <div class="controls">
         <div class="control-row" id="target-row">
@@ -58,28 +58,10 @@
             <button type="button" class="pill" data-target="gemini" aria-pressed="false">제미나이</button>
           </div>
         </div>
-
-        <div class="control-row">
-          <div class="segmented" role="group" aria-label="질문 방식">
-            <button type="button" class="seg-btn active" id="mode-single" data-mode="single" aria-pressed="true">1회 질문</button>
-            <button type="button" class="seg-btn" id="mode-auto" data-mode="auto" aria-pressed="false">자동 회의</button>
-          </div>
-        </div>
-
-        <div class="control-row" id="auto-controls" hidden>
-          <span class="control-label">턴 수</span>
-          <div class="pills" id="turn-pills" role="group" aria-label="최대 턴 수">
-            <button type="button" class="pill active" data-turns="4" aria-pressed="true">4턴</button>
-            <button type="button" class="pill" data-turns="6" aria-pressed="false">6턴</button>
-            <button type="button" class="pill" data-turns="8" aria-pressed="false">8턴</button>
-          </div>
-          <button type="button" class="pill exclude-pill" id="exclude-gemini-btn" aria-pressed="false" title="꺼짐 = 제미나이 포함(기본) · 켜짐 = 제미나이 제외">제미나이 제외</button>
-          <p class="auto-hint" id="auto-hint"></p>
-        </div>
       </div>
 
       <div id="directive-stream" class="chat-stream" aria-live="polite">
-        <p class="room-empty" id="directive-empty">아직 대화가 없어요. 아래에 지시를 입력하거나 ‘자동 회의’를 켜서 회의를 시작해 보세요.</p>
+        <p class="room-empty" id="directive-empty">아직 대화가 없어요. 아래에 지시를 입력해 보세요.</p>
       </div>
 
       <form id="directive-form" class="composer" autocomplete="off">
@@ -88,7 +70,7 @@
       </form>
     </section>
 
-    <!-- 탭 2: 에이전트 채팅방 -->
+    <!-- 탭 2: 에이전트 채팅방 (1회 질문 · 자동 회의) -->
     <section id="tab-room" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-room" hidden>
       <div class="room-toolbar">
         <span class="sync-note" id="room-sync-note">28초마다 자동 동기화</span>
@@ -101,6 +83,40 @@
       <div id="room-stream" class="chat-stream" aria-live="polite">
         <p class="room-empty" id="room-empty">에이전트들의 대화가 여기에 모입니다.</p>
       </div>
+
+      <div class="controls room-controls" id="room-controls">
+        <div class="control-row">
+          <div class="segmented" role="group" aria-label="질문 방식">
+            <button type="button" class="seg-btn active" id="room-mode-single" data-mode="single" aria-pressed="true">1회 질문</button>
+            <button type="button" class="seg-btn" id="room-mode-auto" data-mode="auto" aria-pressed="false">자동 회의</button>
+          </div>
+          <button type="button" class="pill exclude-pill" id="room-exclude-gemini-btn" aria-pressed="false" title="꺼짐 = 제미나이 포함(기본) · 켜짐 = 제미나이 제외">✨ 제미나이 제외</button>
+        </div>
+
+        <div class="control-row" id="room-target-row">
+          <div class="pills" id="room-target-pills" role="group" aria-label="질문 대상">
+            <button type="button" class="pill" data-target="muse" aria-pressed="false">🎵 메타 뮤즈</button>
+            <button type="button" class="pill" data-target="pickle" aria-pressed="false">🥒 피클 AI</button>
+            <button type="button" class="pill" data-target="gemini" aria-pressed="false">✨ 제미나이</button>
+            <button type="button" class="pill active" data-target="all" aria-pressed="true">🌐 전체</button>
+          </div>
+        </div>
+
+        <div class="control-row" id="room-auto-controls" hidden>
+          <span class="control-label">턴 수</span>
+          <div class="pills" id="room-turn-pills" role="group" aria-label="최대 턴 수">
+            <button type="button" class="pill active" data-turns="4" aria-pressed="true">4턴</button>
+            <button type="button" class="pill" data-turns="6" aria-pressed="false">6턴</button>
+            <button type="button" class="pill" data-turns="8" aria-pressed="false">8턴</button>
+          </div>
+          <p class="auto-hint" id="room-auto-hint"></p>
+        </div>
+      </div>
+
+      <form id="room-form" class="composer room-composer" autocomplete="off">
+        <textarea id="room-input" rows="1" maxlength="4000" placeholder="에이전트 채팅방에 메시지를 입력하세요…" aria-label="채팅방 메시지"></textarea>
+        <button type="submit" id="room-send-btn" class="send-btn">전송</button>
+      </form>
     </section>
   </main>
 

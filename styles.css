@@ -669,6 +669,38 @@ main#main-app {
   flex: 0 0 auto;
 }
 
+/* 채팅방 하단 컨트롤(모드·대상·턴 수·제미나이 제외) + 입력창 */
+.room-controls {
+  border-bottom: none;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  padding-bottom: 4px;
+  gap: 7px;
+}
+
+.room-composer {
+  border-top: none;
+  padding-top: 4px;
+}
+
+/* 1회 질문에서 일부 대상만 실패했을 때의 한 줄 안내 */
+.room-fail-line {
+  align-self: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border: 1px dashed #e3b0b0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
 /* ---------------------------------------------------------------- 좁은 화면 (390px까지) */
 @media (max-width: 480px) {
   body { font-size: 14.5px; }
@@ -685,6 +717,9 @@ main#main-app {
   .msg.me .bubble { max-width: 84%; }
   .avatar { width: 28px; height: 28px; font-size: 12px; }
   .composer { padding-left: 8px; padding-right: 8px; }
+  .room-controls { padding-top: 6px; padding-bottom: 3px; gap: 6px; }
+  .room-composer { padding-top: 3px; }
+  .room-fail-line { font-size: 11.5px; padding: 3px 10px; }
   .send-btn { padding: 10px 15px; }
   .banner { margin: 6px 8px 0; }
   .tabs { padding: 4px 8px 0; }

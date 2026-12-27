@@ -2,9 +2,13 @@
  * AI 비서실 대시보드 (ai-office-web) — 의존성 없는 순수 자바스크립트
  *
  * - Google Sign-In 게이트: 세션 토큰은 sessionStorage 에만 저장, HTTP 401 이면 자동 로그아웃
- * - 탭 1 '비서실 지시': 대상(전체/뮤즈/피클/제미나이) · [1회 질문 / 자동 회의] · 4·6·8턴 · 제미나이 제외
- *     25초 폴링으로 답변 수신, 화면에 표시하자마자 ack
- * - 탭 2 '에이전트 채팅방': 28초 피드 동기화, 화면 지우기/되돌리기(서버 기록은 건드리지 않음)
+ * - 탭 1 '비서실 지시': 1회 질문 전용 — 대상(전체/뮤즈/피클/제미나이)만 고르고 지시
+ *     전체 = 3명 병렬(Promise.allSettled) · 25초 폴링으로 답변 수신, 화면에 표시하자마자 ack
+ * - 탭 2 '에이전트 채팅방': 입력창 + [1회 질문 / 자동 회의]
+ *     1회 질문: 대상 알약(🎵 메타 뮤즈 / 🥒 피클 AI / ✨ 제미나이 / 🌐 전체, 기본 전체)
+ *     자동 회의: 4·6·8턴(기본 4턴) · 뮤즈 → 피클 → 제미나이 순환
+ *     '✨ 제미나이 제외' 고정 라벨 알약: 자동 회의이거나 1회 질문+전체일 때만 표시
+ *     28초 피드 동기화 + 전송 직후 즉시 새로고침, 화면 지우기/되돌리기(서버 기록은 건드리지 않음)
  * - 4인 화자 색상: 나(오른쪽 노랑 #FEE500) · 피클(민트) · 뮤즈(연보라) · 제미나이(하늘)
  * - 자동 회의 2턴 이후 '릴레이 메시지'는 한 줄 배지로 접고, 누르면 펼쳐진다
  */
@@ -32,23 +36,38 @@
     all: "전체 (3명 동시 질문)",
     muse: "메타 뮤즈",
     pickle: "피클 AI",
-    gemini: "제미나이",
-    auto: "자동 회의"
+    gemini: "제미나이"
+  };
+
+  const ROOM_TARGET_LABELS = {
+    all: "🌐 전체",
+    muse: "🎵 메타 뮤즈",
+    pickle: "🥒 피클 AI",
+    gemini: "✨ 제미나이"
   };
 
   // ================================================================ 상태
   const state = {
     session: null, // { token, email, expiresAt }
     tab: "directives",
-    target: "all", // all | muse | pickle | gemini
-    mode: "single", // single | auto
-    maxTurns: 4,
-    excludeGemini: false, // false = 제미나이 포함(기본), true = 제외
-    sending: false,
+    target: "all", // 탭 1 비서실 지시 대상: all | muse | pickle | gemini
+    sending: false, // 탭 1 전송 중
     lastSeq: 0,
     directiveSeen: Object.create(null),
     pendingMap: new Map(), // pendingId -> { source, turn, kind, meeting_id }
-    room: { items: [], seen: Object.create(null), lastSeq: 0, loaded: false, cleared: false, clearedAtSeq: 0 },
+    room: {
+      items: [], // 화면 지우기/되돌리기를 위해 추적하는 채팅방 DOM 노드
+      seen: Object.create(null),
+      lastSeq: 0,
+      loaded: false,
+      cleared: false,
+      clearedAtSeq: 0,
+      mode: "single", // single | auto
+      target: "all", // 1회 질문 대상: all | muse | pickle | gemini
+      maxTurns: 4,
+      excludeGemini: false, // false = 제미나이 포함(기본), true = 제외
+      sending: false
+    },
     timers: { directives: null, room: null },
     toastTimer: null,
     googleInitialized: false
@@ -193,6 +212,7 @@
     } catch (_) {
       /* ignore */
     }
+    if (dom.sessionEmail) dom.sessionEmail.textContent = "";
   }
 
   // ================================================================ 토스트 / 배너
@@ -275,7 +295,15 @@
     return wrapEl;
   }
 
-  // ================================================================ 탭 1: 비서실 지시
+  // 자동 회의 2턴 이후 메시지는 접힌 배지로, 나머지는 일반 말풍선으로
+  function createChatNode(msg) {
+    if (msg && msg.mode === "auto" && msg.kind === "meeting_turn" && Number(msg.turn) >= 2) {
+      return createFoldEl(msg);
+    }
+    return createMessageEl(msg);
+  }
+
+  // ================================================================ 탭 1: 비서실 지시 (1회 질문 전용)
   function ensurePendingArea() {
     if (!dom.pendingArea) {
       dom.pendingArea = el("div", "pending-area");
@@ -304,7 +332,7 @@
 
   function updateDirectiveEmpty() {
     if (!dom.directiveEmpty) return;
-    const hasContent = dom.directiveStream.querySelector(".msg, .pending-row") !== null;
+    const hasContent = dom.directiveStream.querySelector(".msg, .pending-row, .room-fail-line") !== null;
     dom.directiveEmpty.hidden = hasContent;
   }
 
@@ -352,12 +380,7 @@
     state.directiveSeen[msg.id] = true;
     if (msg.pending_id) clearPending(msg.pending_id);
 
-    let node;
-    if (msg.mode === "auto" && msg.kind === "meeting_turn" && Number(msg.turn) >= 2) {
-      node = createFoldEl(msg);
-    } else {
-      node = createMessageEl(msg);
-    }
+    const node = createChatNode(msg);
     node.dataset.msgId = msg.id;
     appendDirectiveNode(node);
     return true;
@@ -380,6 +403,7 @@
     if (!userMsg || !userMsg.id) return;
     if (state.directiveSeen[userMsg.id]) {
       echoEl.remove(); // 이미 서버 기록으로 표시된 경우 (중복 방지)
+      updateDirectiveEmpty();
       return;
     }
     state.directiveSeen[userMsg.id] = true;
@@ -507,7 +531,7 @@
     }
   }
 
-  // ================================================================ 전송
+  // ================================================================ 탭 1 전송 (1회 질문 전용)
   async function handleSend(event) {
     if (event) event.preventDefault();
     if (state.sending) return;
@@ -529,23 +553,7 @@
     const echoEl = appendLocalUserEcho(text);
 
     try {
-      if (state.mode === "auto") {
-        const res = await api("/api/muse-chat/send", {
-          method: "POST",
-          body: {
-            message: text,
-            source: "all",
-            mode: "auto",
-            max_turns: state.maxTurns,
-            include_gemini: !state.excludeGemini,
-            client_msg_id: clientMsgId
-          }
-        });
-        registerDirectiveUserMessage(echoEl, res.user_message);
-        adoptPendingResults(res.results);
-        if (res.gemini_message) handleGeminiReply(res.gemini_message);
-        setTimeout(() => pollDirectiveReplies({ silent: true }), 1200);
-      } else if (state.target === "all") {
+      if (state.target === "all") {
         await sendToAll(text, clientMsgId, echoEl);
       } else if (state.target === "gemini") {
         const res = await api("/api/gemini-chat", {
@@ -567,7 +575,7 @@
       }
     } catch (err) {
       if (err.status !== 401) {
-        const label = state.mode === "auto" ? TARGET_LABELS.auto : TARGET_LABELS[state.target] || state.target;
+        const label = TARGET_LABELS[state.target] || state.target;
         appendInlineError(label, err);
         showToast(err.message);
       }
@@ -615,6 +623,28 @@
   }
 
   // ================================================================ 탭 2: 에이전트 채팅방
+  function visibleRoomCount() {
+    let count = state.room.items.filter((n) => !n.classList.contains("hidden")).length;
+    if (dom.roomStream) {
+      count += dom.roomStream.querySelectorAll(".local-echo, .room-fail-line").length;
+    }
+    return count;
+  }
+
+  function updateRoomButtons() {
+    if (!dom.roomUndoBtn) return;
+    const visibleCount = visibleRoomCount();
+    dom.roomUndoBtn.disabled = !state.room.cleared;
+    dom.roomClearBtn.disabled = state.room.items.length === 0;
+    dom.roomEmpty.hidden = visibleCount > 0;
+    if (visibleCount === 0) {
+      dom.roomEmpty.textContent =
+        state.room.cleared && state.room.items.length > 0
+          ? "화면을 비웠어요. ‘되돌리기’를 누르면 다시 볼 수 있어요. (서버 기록은 그대로)"
+          : "에이전트들의 대화가 여기에 모입니다.";
+    }
+  }
+
   function appendRoomMessage(msg) {
     if (!msg || !msg.id) return false;
     if (state.room.seen[msg.id]) return false;
@@ -622,15 +652,62 @@
 
     const container = dom.roomStream;
     const stick = nearBottom(container);
-    const node = createMessageEl(msg);
+    const node = createChatNode(msg);
     node.dataset.msgId = msg.id;
     node.dataset.seq = String(msg.seq || 0);
     if (state.room.cleared && Number(msg.seq || 0) <= state.room.clearedAtSeq) node.classList.add("hidden");
-    container.appendChild(node);
+    // 아직 서버 id 를 받지 못한 내 메시지(로컬 에코)가 있으면 그 앞에 넣어 시간 순서를 지킨다
+    const pendingEcho = container.querySelector(".local-echo");
+    if (pendingEcho) container.insertBefore(node, pendingEcho);
+    else container.appendChild(node);
     state.room.items.push(node);
     if (stick) scrollToBottom(container);
     updateRoomButtons();
     return true;
+  }
+
+  // 방금 보낸 내 메시지 — 서버 응답의 user_message id 를 받기 전까지 임시로 보여 준다
+  function appendLocalRoomEcho(text) {
+    const container = dom.roomStream;
+    const stick = nearBottom(container);
+    const row = el("div", "msg me local-echo");
+    const bubble = el("div", "bubble");
+    bubble.appendChild(el("div", "bubble-text", text));
+    row.appendChild(bubble);
+    container.appendChild(row);
+    if (stick) scrollToBottom(container);
+    updateRoomButtons();
+    return row;
+  }
+
+  function registerRoomUserMessage(echoEl, userMsg) {
+    if (!echoEl) return;
+    if (!userMsg || !userMsg.id || state.room.seen[userMsg.id]) {
+      echoEl.remove(); // 이미 피드 동기화로 표시된 경우 (중복 방지)
+      updateRoomButtons();
+      return;
+    }
+    state.room.seen[userMsg.id] = true;
+    echoEl.classList.remove("local-echo");
+    echoEl.dataset.msgId = userMsg.id;
+    echoEl.dataset.seq = String(userMsg.seq || 0);
+    if (state.room.cleared && Number(userMsg.seq || 0) <= state.room.clearedAtSeq) echoEl.classList.add("hidden");
+    state.room.items.push(echoEl);
+    updateRoomButtons();
+  }
+
+  // 실패한 대상만 한 줄로 간단히 안내한다 (성공한 대상의 답변은 그대로 표시)
+  function appendRoomFailLine(label, failure) {
+    const reason = failure && failure.message ? failure.message : "요청에 실패했어요";
+    const text = "⚠️ " + label + ": " + reason;
+    const line = el("div", "room-fail-line", text);
+    line.title = text;
+    line.setAttribute("role", "status");
+    const container = dom.roomStream;
+    const stick = nearBottom(container);
+    container.appendChild(line);
+    if (stick) scrollToBottom(container);
+    updateRoomButtons();
   }
 
   async function pollRoomFeed(opts) {
@@ -660,20 +737,6 @@
     updateRoomButtons();
   }
 
-  function updateRoomButtons() {
-    if (!dom.roomUndoBtn) return;
-    const visibleCount = state.room.items.filter((n) => !n.classList.contains("hidden")).length;
-    dom.roomUndoBtn.disabled = !state.room.cleared;
-    dom.roomClearBtn.disabled = state.room.items.length === 0;
-    dom.roomEmpty.hidden = visibleCount > 0;
-    if (visibleCount === 0) {
-      dom.roomEmpty.textContent =
-        state.room.cleared && state.room.items.length > 0
-          ? "화면을 비웠어요. ‘되돌리기’를 누르면 다시 볼 수 있어요. (서버 기록은 그대로)"
-          : "에이전트들의 대화가 여기에 모입니다.";
-    }
-  }
-
   // 화면 지우기 / 되돌리기 — 오직 UI 에서만. 서버에는 어떤 삭제 요청도 보내지 않는다.
   function clearRoomView() {
     if (!state.room.items.length) return;
@@ -687,6 +750,180 @@
     if (!state.room.cleared) return;
     state.room.cleared = false;
     applyRoomVisibility();
+  }
+
+  // 1회 질문 전송: 대상에게 병렬(Promise.allSettled)로 보내고, 실패한 대상만 한 줄로 안내
+  async function sendRoomSingle(text, clientMsgId, echoEl) {
+    const target = state.room.target || "all";
+    const exclude = state.room.excludeGemini;
+    let targets;
+    if (target === "all") {
+      targets = exclude ? ["muse", "pickle"] : ["muse", "pickle", "gemini"];
+    } else {
+      targets = [target];
+    }
+
+    const base = { message: text, mode: "single", client_msg_id: clientMsgId };
+    const settled = await Promise.allSettled(
+      targets.map((t) =>
+        api("/api/muse-chat/send", {
+          method: "POST",
+          body: Object.assign({}, base, { source: t }),
+          timeoutMs: t === "gemini" ? 45000 : 20000
+        })
+      )
+    );
+
+    let echoRegistered = false;
+    let sawUnauthorized = false;
+    const failures = [];
+    settled.forEach((result, index) => {
+      const t = targets[index];
+      if (result.status === "fulfilled") {
+        const res = result.value || {};
+        if (!echoRegistered && res.user_message) {
+          registerRoomUserMessage(echoEl, res.user_message);
+          echoRegistered = true;
+        }
+        if (t === "gemini" && res.gemini_error) {
+          failures.push({ target: t, message: res.gemini_error });
+        }
+      } else {
+        const err = result.reason || new Error("요청에 실패했습니다");
+        if (err.status === 401) {
+          sawUnauthorized = true; // api() 가 자동 로그아웃 처리
+          return;
+        }
+        failures.push({ target: t, message: err.message || "요청에 실패했습니다" });
+      }
+    });
+
+    if (!echoRegistered) {
+      echoEl.remove();
+      updateRoomButtons();
+    }
+    // 성공한 대상의 답변은 그대로 두고, 실패한 대상만 한 줄씩 안내한다
+    failures.forEach((f) => appendRoomFailLine(ROOM_TARGET_LABELS[f.target] || f.target, f));
+    if (failures.length) {
+      showToast(failures.map((f) => (ROOM_TARGET_LABELS[f.target] || f.target) + " 실패").join(" · "));
+    }
+
+    // 전송 직후 즉시 피드 새로고침 (제미나이 동기 답변·내 메시지 반영)
+    if (!sawUnauthorized) await pollRoomFeed({ silent: true });
+    return echoRegistered;
+  }
+
+  async function handleRoomSend(event) {
+    if (event) event.preventDefault();
+    if (state.room.sending) return;
+    const input = dom.roomInput;
+    const text = input.value.trim();
+    if (!text) return;
+    if (!RELAY_URL) {
+      showToast("RELAY_URL 이 설정되지 않아 보낼 수 없어요.");
+      return;
+    }
+    if (!state.session) return;
+
+    state.room.sending = true;
+    setRoomSendingUI(true);
+    input.value = "";
+    autoGrow(input);
+
+    const clientMsgId = newId("c");
+    const echoEl = appendLocalRoomEcho(text);
+    const mode = state.room.mode;
+
+    try {
+      if (mode === "auto") {
+        // 자동 회의: 릴레이 계약상 source 는 muse/pickle/gemini/all 만 허용.
+        // 자동 회의는 source 와 무관하게 항상 1턴 '메타 뮤즈'부터 시작한다 (office.py _new_meeting / send).
+        const res = await api("/api/muse-chat/send", {
+          method: "POST",
+          body: {
+            message: text,
+            source: "muse",
+            mode: "auto",
+            max_turns: state.room.maxTurns,
+            include_gemini: !state.room.excludeGemini,
+            client_msg_id: clientMsgId
+          }
+        });
+        registerRoomUserMessage(echoEl, res.user_message);
+        await pollRoomFeed({ silent: true });
+      } else {
+        const ok = await sendRoomSingle(text, clientMsgId, echoEl);
+        if (!ok && !input.value) {
+          input.value = text; // 모두 실패하면 입력 내용을 되돌려 둔다
+          autoGrow(input);
+        }
+      }
+    } catch (err) {
+      echoEl.remove();
+      if (!input.value) {
+        input.value = text;
+        autoGrow(input);
+      }
+      if (err.status !== 401) {
+        const label = mode === "auto" ? "자동 회의" : ROOM_TARGET_LABELS[state.room.target] || "메시지";
+        appendRoomFailLine(label, err);
+        showToast(err.message);
+      }
+    } finally {
+      state.room.sending = false;
+      setRoomSendingUI(false);
+    }
+  }
+
+  // ================================================================ 탭 2 컨트롤 상태
+  function setRoomMode(mode) {
+    state.room.mode = mode === "auto" ? "auto" : "single";
+    const isAuto = state.room.mode === "auto";
+    dom.roomModeSingle.classList.toggle("active", !isAuto);
+    dom.roomModeAuto.classList.toggle("active", isAuto);
+    dom.roomModeSingle.setAttribute("aria-pressed", String(!isAuto));
+    dom.roomModeAuto.setAttribute("aria-pressed", String(isAuto));
+    dom.roomTargetRow.hidden = isAuto;
+    dom.roomAutoControls.hidden = !isAuto;
+    updateRoomControlVisibility();
+    updateRoomAutoHint();
+    updateRoomComposerState();
+  }
+
+  // '✨ 제미나이 제외' 알약은 자동 회의이거나, 1회 질문 + 대상 '🌐 전체' 일 때만 보여 준다
+  function updateRoomControlVisibility() {
+    if (!dom.roomExcludeBtn) return;
+    const showExclude =
+      state.room.mode === "auto" || (state.room.mode === "single" && state.room.target === "all");
+    dom.roomExcludeBtn.hidden = !showExclude;
+  }
+
+  function updateRoomAutoHint() {
+    if (!dom.roomAutoHint) return;
+    dom.roomAutoHint.textContent = state.room.excludeGemini
+      ? "지금: 뮤즈 → 피클 2자 순환 (제미나이 제외 켜짐)"
+      : "지금: 뮤즈 → 피클 → 제미나이 3자 순환 (기본값)";
+  }
+
+  function updateRoomComposerState() {
+    if (!dom.roomInput) return;
+    const ready = Boolean(RELAY_URL && state.session);
+    dom.roomSendBtn.disabled = !ready || state.room.sending;
+    dom.roomInput.disabled = !ready || state.room.sending;
+    if (!RELAY_URL) {
+      dom.roomInput.placeholder = "RELAY_URL 설정 후 사용할 수 있어요";
+    } else if (state.room.mode === "auto") {
+      dom.roomInput.placeholder = "자동 회의 안건을 입력하세요… (예: 주말 나들이 계획 세우기)";
+    } else {
+      dom.roomInput.placeholder = "에이전트 채팅방에 메시지를 입력하세요…";
+    }
+  }
+
+  function setRoomSendingUI(sending) {
+    if (!dom.roomInput) return;
+    dom.roomSendBtn.disabled = sending || !(RELAY_URL && state.session);
+    dom.roomSendBtn.textContent = sending ? "전송 중…" : "전송";
+    dom.roomInput.disabled = sending || !(RELAY_URL && state.session);
   }
 
   // ================================================================ 탭 전환
@@ -729,37 +966,15 @@
     state.timers.room = null;
   }
 
-  // ================================================================ 컨트롤 상태
-  function setMode(mode) {
-    state.mode = mode === "auto" ? "auto" : "single";
-    const isAuto = state.mode === "auto";
-    dom.modeSingle.classList.toggle("active", !isAuto);
-    dom.modeAuto.classList.toggle("active", isAuto);
-    dom.modeSingle.setAttribute("aria-pressed", String(!isAuto));
-    dom.modeAuto.setAttribute("aria-pressed", String(isAuto));
-    dom.targetRow.hidden = isAuto;
-    dom.autoControls.hidden = !isAuto;
-    updateAutoHint();
-    updateComposerState();
-  }
-
-  function updateAutoHint() {
-    dom.autoHint.textContent = state.excludeGemini
-      ? "지금: 뮤즈 → 피클 2자 순환 (제미나이 제외 켜짐)"
-      : "지금: 뮤즈 → 피클 → 제미나이 3자 순환 (기본값)";
-  }
-
+  // ================================================================ 탭 1 컨트롤 상태
   function updateComposerState() {
     const ready = Boolean(RELAY_URL && state.session);
     dom.sendBtn.disabled = !ready || state.sending;
     dom.directiveInput.disabled = !ready || state.sending;
-    if (!RELAY_URL) {
-      dom.directiveInput.placeholder = "RELAY_URL 설정 후 사용할 수 있어요";
-    } else if (state.mode === "auto") {
-      dom.directiveInput.placeholder = "자동 회의 안건을 입력하세요… (예: 주말 나들이 계획 세우기)";
-    } else {
-      dom.directiveInput.placeholder = "비서실에 지시할 내용을 입력하세요…";
-    }
+    dom.directiveInput.placeholder = !RELAY_URL
+      ? "RELAY_URL 설정 후 사용할 수 있어요"
+      : "비서실에 지시할 내용을 입력하세요…";
+    updateRoomComposerState();
   }
 
   function setSendingUI(sending) {
@@ -898,9 +1113,27 @@
     state.directiveSeen = Object.create(null);
     state.pendingMap = new Map();
     state.lastSeq = 0;
-    state.room = { items: [], seen: Object.create(null), lastSeq: 0, loaded: false, cleared: false, clearedAtSeq: 0 };
+    const roomPrefs = {
+      mode: state.room.mode,
+      target: state.room.target,
+      maxTurns: state.room.maxTurns,
+      excludeGemini: state.room.excludeGemini
+    };
+    state.room = {
+      items: [],
+      seen: Object.create(null),
+      lastSeq: 0,
+      loaded: false,
+      cleared: false,
+      clearedAtSeq: 0,
+      sending: false,
+      mode: roomPrefs.mode,
+      target: roomPrefs.target,
+      maxTurns: roomPrefs.maxTurns,
+      excludeGemini: roomPrefs.excludeGemini
+    };
 
-    setMode(state.mode);
+    setRoomMode(state.room.mode);
     setTabVisual("directives");
     renderPendingPlaceholders();
     updateRoomButtons();
@@ -916,7 +1149,7 @@
     dom.tabBtnDirectives.addEventListener("click", () => switchTab("directives"));
     dom.tabBtnRoom.addEventListener("click", () => switchTab("room"));
 
-    // 대상 선택
+    // 탭 1 대상 선택
     Array.prototype.forEach.call(dom.targetPills.querySelectorAll("[data-target]"), (btn) => {
       btn.addEventListener("click", () => {
         state.target = btn.dataset.target;
@@ -928,15 +1161,29 @@
       });
     });
 
-    // [1회 질문 / 자동 회의] 토글
-    dom.modeSingle.addEventListener("click", () => setMode("single"));
-    dom.modeAuto.addEventListener("click", () => setMode("auto"));
+    // 탭 2: [1회 질문 / 자동 회의] 토글
+    dom.roomModeSingle.addEventListener("click", () => setRoomMode("single"));
+    dom.roomModeAuto.addEventListener("click", () => setRoomMode("auto"));
 
-    // 턴 수 (4 / 6 / 8, 기본 4턴)
-    Array.prototype.forEach.call(dom.turnPills.querySelectorAll("[data-turns]"), (btn) => {
+    // 탭 2 대상 선택 (1회 질문: 🎵 메타 뮤즈 / 🥒 피클 AI / ✨ 제미나이 / 🌐 전체)
+    Array.prototype.forEach.call(dom.roomTargetPills.querySelectorAll("[data-target]"), (btn) => {
       btn.addEventListener("click", () => {
-        state.maxTurns = Number(btn.dataset.turns) || 4;
-        Array.prototype.forEach.call(dom.turnPills.querySelectorAll("[data-turns]"), (b) => {
+        state.room.target = btn.dataset.target;
+        Array.prototype.forEach.call(dom.roomTargetPills.querySelectorAll("[data-target]"), (b) => {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-pressed", String(on));
+        });
+        updateRoomControlVisibility();
+        updateRoomComposerState();
+      });
+    });
+
+    // 탭 2 턴 수 (4 / 6 / 8, 기본 4턴)
+    Array.prototype.forEach.call(dom.roomTurnPills.querySelectorAll("[data-turns]"), (btn) => {
+      btn.addEventListener("click", () => {
+        state.room.maxTurns = Number(btn.dataset.turns) || 4;
+        Array.prototype.forEach.call(dom.roomTurnPills.querySelectorAll("[data-turns]"), (b) => {
           const on = b === btn;
           b.classList.toggle("active", on);
           b.setAttribute("aria-pressed", String(on));
@@ -944,21 +1191,35 @@
       });
     });
 
-    // '제미나이 제외' 고정 라벨 알약 (기본 비활성 = 제미나이 포함)
-    dom.excludeBtn.addEventListener("click", () => {
-      state.excludeGemini = !state.excludeGemini;
-      dom.excludeBtn.classList.toggle("active", state.excludeGemini);
-      dom.excludeBtn.setAttribute("aria-pressed", String(state.excludeGemini));
-      updateAutoHint();
+    // 탭 2 '✨ 제미나이 제외' 고정 라벨 알약 (기본 비활성 = 제미나이 포함)
+    dom.roomExcludeBtn.addEventListener("click", () => {
+      state.room.excludeGemini = !state.room.excludeGemini;
+      dom.roomExcludeBtn.classList.toggle("active", state.room.excludeGemini);
+      dom.roomExcludeBtn.setAttribute("aria-pressed", String(state.room.excludeGemini));
+      updateRoomAutoHint();
     });
 
-    // 입력 / 전송
+    // 탭 1 입력 / 전송
     dom.directiveForm.addEventListener("submit", handleSend);
     dom.directiveInput.addEventListener("input", () => autoGrow(dom.directiveInput));
     dom.directiveInput.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         dom.directiveForm.requestSubmit();
+      }
+    });
+
+    // 탭 2 입력 / 전송 — 데스크톱은 Enter(또는 Ctrl/Cmd+Enter)로 전송, Shift+Enter 는 줄바꿈.
+    // 터치 기기에서는 Enter 가 줄바꿈이 되고 전송 버튼을 눌러 보낸다.
+    const coarsePointer =
+      typeof window.matchMedia === "function" && window.matchMedia("(hover: none), (pointer: coarse)").matches;
+    dom.roomForm.addEventListener("submit", handleRoomSend);
+    dom.roomInput.addEventListener("input", () => autoGrow(dom.roomInput));
+    dom.roomInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      if (e.ctrlKey || e.metaKey || (!e.shiftKey && !coarsePointer)) {
+        e.preventDefault();
+        dom.roomForm.requestSubmit();
       }
     });
 
@@ -982,12 +1243,6 @@
     dom.tabRoom = $("#tab-room");
     dom.targetRow = $("#target-row");
     dom.targetPills = $("#target-pills");
-    dom.modeSingle = $("#mode-single");
-    dom.modeAuto = $("#mode-auto");
-    dom.autoControls = $("#auto-controls");
-    dom.turnPills = $("#turn-pills");
-    dom.excludeBtn = $("#exclude-gemini-btn");
-    dom.autoHint = $("#auto-hint");
     dom.directiveStream = $("#directive-stream");
     dom.directiveEmpty = $("#directive-empty");
     dom.directiveForm = $("#directive-form");
@@ -998,6 +1253,17 @@
     dom.roomUndoBtn = $("#room-undo-btn");
     dom.roomClearBtn = $("#room-clear-btn");
     dom.roomSyncNote = $("#room-sync-note");
+    dom.roomModeSingle = $("#room-mode-single");
+    dom.roomModeAuto = $("#room-mode-auto");
+    dom.roomExcludeBtn = $("#room-exclude-gemini-btn");
+    dom.roomTargetRow = $("#room-target-row");
+    dom.roomTargetPills = $("#room-target-pills");
+    dom.roomAutoControls = $("#room-auto-controls");
+    dom.roomTurnPills = $("#room-turn-pills");
+    dom.roomAutoHint = $("#room-auto-hint");
+    dom.roomForm = $("#room-form");
+    dom.roomInput = $("#room-input");
+    dom.roomSendBtn = $("#room-send-btn");
     dom.sessionBox = $("#session-box");
     dom.sessionEmail = $("#session-email");
     dom.logoutBtn = $("#logout-btn");
