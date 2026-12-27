@@ -6,7 +6,7 @@
  *     전체 = 3명 병렬(Promise.allSettled) · 25초 폴링으로 답변 수신, 화면에 표시하자마자 ack
  * - 탭 2 '에이전트 채팅방': 입력창 + [1회 질문 / 자동 회의]
  *     1회 질문: 대상 알약(🎵 메타 뮤즈 / 🥒 피클 AI / ✨ 제미나이 / 🌐 전체, 기본 전체)
- *     자동 회의: 4·6·8턴(기본 4턴) · 뮤즈 → 피클 → 제미나이 순환
+ *     자동 회의: 4·6·8턴(기본 4턴) · 피클 → 제미나이 → 뮤즈 순환 (제외 시 피클 ↔ 뮤즈)
  *     '✨ 제미나이 제외' 고정 라벨 알약: 자동 회의이거나 1회 질문+전체일 때만 표시
  *     28초 피드 동기화 + 전송 직후 즉시 새로고침, 화면 지우기/되돌리기(서버 기록은 건드리지 않음)
  * - 4인 화자 색상: 나(오른쪽 노랑 #FEE500) · 피클(민트) · 뮤즈(연보라) · 제미나이(하늘)
@@ -837,12 +837,12 @@
     try {
       if (mode === "auto") {
         // 자동 회의: 릴레이 계약상 source 는 muse/pickle/gemini/all 만 허용.
-        // 자동 회의는 source 와 무관하게 항상 1턴 '메타 뮤즈'부터 시작한다 (office.py _new_meeting / send).
+        // 자동 회의는 항상 1턴 '피클 AI'부터 시작한다 (office.py AUTO_ORDER_WITH_GEMINI = pickle → gemini → muse).
         const res = await api("/api/muse-chat/send", {
           method: "POST",
           body: {
             message: text,
-            source: "muse",
+            source: "pickle",
             mode: "auto",
             max_turns: state.room.maxTurns,
             include_gemini: !state.room.excludeGemini,
@@ -901,8 +901,8 @@
   function updateRoomAutoHint() {
     if (!dom.roomAutoHint) return;
     dom.roomAutoHint.textContent = state.room.excludeGemini
-      ? "지금: 뮤즈 → 피클 2자 순환 (제미나이 제외 켜짐)"
-      : "지금: 뮤즈 → 피클 → 제미나이 3자 순환 (기본값)";
+      ? "지금: 피클 → 뮤즈 2자 순환 (제미나이 제외 켜짐)"
+      : "지금: 피클 → 제미나이 → 뮤즈 3자 순환 (기본값)";
   }
 
   function updateRoomComposerState() {
