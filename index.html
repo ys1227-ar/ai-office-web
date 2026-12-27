@@ -44,6 +44,7 @@
     <nav class="tabs" role="tablist" aria-label="비서실 화면">
       <button type="button" class="tab active" id="tabbtn-directives" role="tab" aria-selected="true" aria-controls="tab-directives">📋 비서실 지시</button>
       <button type="button" class="tab" id="tabbtn-room" role="tab" aria-selected="false" aria-controls="tab-room">💬 에이전트 채팅방</button>
+      <button type="button" class="tab" id="tabbtn-prompt" role="tab" aria-selected="false" aria-controls="tab-prompt">⚙️ 프롬프트</button>
     </nav>
 
     <!-- 탭 1: 비서실 지시 (1회 질문 전용) -->
@@ -117,6 +118,24 @@
         <textarea id="room-input" rows="1" maxlength="4000" placeholder="에이전트 채팅방에 메시지를 입력하세요…" aria-label="채팅방 메시지"></textarea>
         <button type="submit" id="room-send-btn" class="send-btn">전송</button>
       </form>
+    </section>
+
+    <!-- 탭 3: ⚙️ 프롬프트 (피클 · 뮤즈 · 제미나이 3명 공통 답변 규칙) -->
+    <section id="tab-prompt" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-prompt" hidden>
+      <div class="prompt-panel" id="prompt-panel">
+        <h2 class="prompt-title">3명 AI 공통 프롬프트</h2>
+        <p class="prompt-desc">피클 AI · 메타 뮤즈 · 제미나이가 함께 따를 답변 규칙이에요. 제미나이에게는 바로 적용되고, 피클·뮤즈는 대기 항목의 <code>system_prompt</code>로 전달돼요. (최대 1,000자)</p>
+        <textarea id="prompt-input" class="prompt-textarea" rows="10" maxlength="1000" spellcheck="false" placeholder="3명 AI가 따를 공통 답변 규칙을 입력하세요…" aria-label="공통 프롬프트"></textarea>
+        <div class="prompt-meta">
+          <span id="prompt-counter" class="prompt-counter">0 / 1,000자</span>
+          <span id="prompt-state" class="prompt-state"></span>
+        </div>
+        <div class="prompt-actions">
+          <button type="button" id="prompt-save-btn" class="send-btn prompt-save-btn">저장</button>
+          <button type="button" id="prompt-reset-btn" class="ghost-btn prompt-reset-btn">기본값 복원</button>
+        </div>
+        <p id="prompt-status" class="prompt-status" role="status" aria-live="polite" hidden></p>
+      </div>
     </section>
   </main>
 

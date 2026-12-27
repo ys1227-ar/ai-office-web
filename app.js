@@ -9,6 +9,10 @@
  *     자동 회의: 4·6·8턴(기본 4턴) · 피클 → 제미나이 → 뮤즈 순환 (제외 시 피클 ↔ 뮤즈)
  *     '✨ 제미나이 제외' 고정 라벨 알약: 자동 회의이거나 1회 질문+전체일 때만 표시
  *     28초 피드 동기화 + 전송 직후 즉시 새로고침, 화면 지우기/되돌리기(서버 기록은 건드리지 않음)
+ * - 탭 3 '⚙️ 프롬프트': 3명 AI 공통 답변 규칙 보기·수정(최대 1,000자)·저장·기본값 복원
+ *     (GET/POST /api/settings/prompt — 제미나이에는 바로 주입, 피클·뮤즈는 pending.system_prompt 로 전달)
+ * - 에이전트 채팅방 피드 캐시: localStorage(ai_office_feed_cache_v1)에 최근 100건을 id 기준 병합·시간순으로 저장,
+ *     재배포·재시작으로 서버 피드가 비어도 화면 대화를 유지. 로그아웃·401 세션 만료 시 삭제.
  * - 4인 화자 색상: 나(오른쪽 노랑 #FEE500) · 피클(민트) · 뮤즈(연보라) · 제미나이(하늘)
  * - 자동 회의 2턴 이후 '릴레이 메시지'는 한 줄 배지로 접고, 누르면 펼쳐진다
  */
@@ -20,6 +24,11 @@
   const GOOGLE_CLIENT_ID = String(CFG.GOOGLE_CLIENT_ID || "").trim();
   const RELAY_URL = String(CFG.RELAY_URL || "").trim().replace(/\/+$/, "");
   const SESSION_KEY = "ai_office_session_v1";
+  // 에이전트 채팅방 피드 캐시 (localStorage — 최근 100건, id 기준 병합·시간순·최신 status 우선)
+  const FEED_CACHE_KEY = "ai_office_feed_cache_v1";
+  const FEED_CACHE_LIMIT = 100;
+  // ⚙️ 공통 프롬프트 최대 길이 (서버 검증과 동일)
+  const PROMPT_MAX = 1000;
 
   const POLL_DIRECTIVES_MS = 25000; // 비서실 지시 탭: 25초 폴링
   const POLL_ROOM_MS = 28000; // 에이전트 채팅방 탭: 28초 동기화
@@ -54,10 +63,14 @@
     sending: false, // 탭 1 전송 중
     lastSeq: 0,
     directiveSeen: Object.create(null),
+    directiveById: Object.create(null),
+    directiveNodesById: Object.create(null),
     pendingMap: new Map(), // pendingId -> { source, turn, kind, meeting_id }
     room: {
       items: [], // 화면 지우기/되돌리기를 위해 추적하는 채팅방 DOM 노드
       seen: Object.create(null),
+      byId: Object.create(null), // id -> 마지막으로 본 메시지 스냅샷 (캐시 병합·업데이트용)
+      nodesById: Object.create(null), // id -> 채팅방 DOM 노드
       lastSeq: 0,
       loaded: false,
       cleared: false,
@@ -68,6 +81,7 @@
       excludeGemini: false, // false = 제미나이 포함(기본), true = 제외
       sending: false
     },
+    prompt: { loaded: false, isDefault: true, saving: false },
     timers: { directives: null, room: null },
     toastTimer: null,
     googleInitialized: false
@@ -220,7 +234,65 @@
     } catch (_) {
       /* ignore */
     }
+    // 로그아웃·세션 만료(401) 시에는 피드 캐시도 함께 지운다 (보안)
+    clearFeedCache();
     if (dom.sessionEmail) dom.sessionEmail.textContent = "";
+  }
+
+  // ================================================================ 피드 캐시 (localStorage)
+  function compareFeedMessages(a, b) {
+    const ak = [String((a && a.created_at) || ""), Number((a && a.seq) || 0), String((a && a.id) || "")];
+    const bk = [String((b && b.created_at) || ""), Number((b && b.seq) || 0), String((b && b.id) || "")];
+    for (let i = 0; i < ak.length; i++) {
+      if (ak[i] < bk[i]) return -1;
+      if (ak[i] > bk[i]) return 1;
+    }
+    return 0;
+  }
+
+  function loadFeedCache() {
+    try {
+      const raw = localStorage.getItem(FEED_CACHE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && Array.isArray(parsed.messages)
+          ? parsed.messages
+          : [];
+      return list.filter((m) => m && typeof m.id === "string" && m.id);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeFeedCache(list) {
+    try {
+      localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(list));
+    } catch (_) {
+      /* 저장소를 막은 브라우저는 캐시 없이 동작 */
+    }
+  }
+
+  function clearFeedCache() {
+    try {
+      localStorage.removeItem(FEED_CACHE_KEY);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  // 서버 피드 메시지를 id 기준으로 병합(같은 id 는 최신 스냅샷 우선) → 시간순 정렬 → 최근 100건
+  function mergeFeedCache(incoming) {
+    const merged = new Map();
+    loadFeedCache().forEach((m) => merged.set(m.id, m));
+    (incoming || []).forEach((m) => {
+      if (m && typeof m.id === "string" && m.id) merged.set(m.id, m);
+    });
+    const sorted = Array.from(merged.values()).sort(compareFeedMessages);
+    const capped = sorted.slice(-FEED_CACHE_LIMIT);
+    writeFeedCache(capped);
+    return capped;
   }
 
   // ================================================================ 토스트 / 배너
@@ -384,12 +456,31 @@
 
   function addDirectiveMessage(msg) {
     if (!msg || !msg.id) return false;
-    if (state.directiveSeen[msg.id]) return false;
+    if (state.directiveSeen[msg.id]) {
+      // 같은 id 의 최신 스냅샷(예: failed → ok)이면 내용이 바뀐 경우에만 화면도 교체
+      const prev = state.directiveById ? state.directiveById[msg.id] : null;
+      if (prev && (prev.text !== msg.text || prev.status !== msg.status)) {
+        const oldNode = state.directiveNodesById[msg.id];
+        if (oldNode && oldNode.parentNode) {
+          const container = dom.directiveStream;
+          const stick = nearBottom(container);
+          const nextNode = createChatNode(msg);
+          nextNode.dataset.msgId = msg.id;
+          oldNode.parentNode.replaceChild(nextNode, oldNode);
+          state.directiveNodesById[msg.id] = nextNode;
+          if (stick) scrollToBottom(container);
+        }
+      }
+      if (state.directiveById) state.directiveById[msg.id] = msg;
+      return false;
+    }
     state.directiveSeen[msg.id] = true;
+    if (state.directiveById) state.directiveById[msg.id] = msg;
     if (msg.pending_id) clearPending(msg.pending_id);
 
     const node = createChatNode(msg);
     node.dataset.msgId = msg.id;
+    state.directiveNodesById[msg.id] = node;
     appendDirectiveNode(node);
     return true;
   }
@@ -494,14 +585,20 @@
   async function pollDirectiveReplies(opts) {
     if (!state.session || !RELAY_URL) return;
     try {
-      const data = await api("/api/muse-chat/replies?after_seq=" + state.lastSeq + "&limit=50");
+      let data = await api("/api/muse-chat/replies?after_seq=" + state.lastSeq + "&limit=50");
+      if (state.lastSeq > 0 && (Number(data.latest_seq) || 0) < state.lastSeq) {
+        // 서버가 재시작되어 seq 가 초기화됨 → 처음부터 다시 조회
+        state.lastSeq = 0;
+        data = await api("/api/muse-chat/replies?after_seq=0&limit=50");
+      }
       const replies = data.replies || [];
+      if (replies.length) mergeFeedCache(replies);
       const toAck = [];
       replies.forEach((msg) => {
         if (addDirectiveMessage(msg)) toAck.push(msg.id);
       });
       if (replies.length >= 50) {
-        state.lastSeq = Number(replies[replies.length - 1].seq) || state.lastSeq;
+        state.lastSeq = Math.max(state.lastSeq, Number(replies[replies.length - 1].seq) || 0);
       } else {
         state.lastSeq = Math.max(state.lastSeq, Number(data.latest_seq) || 0);
       }
@@ -524,6 +621,7 @@
     try {
       const feed = await api("/api/agent-chat/feed?limit=80");
       const messages = feed.messages || [];
+      if (messages.length) mergeFeedCache(messages);
       messages.forEach((msg) => addDirectiveMessage(msg));
       let maxSeq = Number(feed.latest_seq) || 0;
       messages.forEach((m) => {
@@ -655,8 +753,33 @@
 
   function appendRoomMessage(msg) {
     if (!msg || !msg.id) return false;
-    if (state.room.seen[msg.id]) return false;
+    const prev = state.room.byId[msg.id];
+    if (prev) {
+      // 같은 id 의 최신 스냅샷(예: pending → ok)이면 기록을 갱신하고, 내용이 바뀌었으면 화면도 교체
+      state.room.byId[msg.id] = msg;
+      if (prev.text !== msg.text || prev.status !== msg.status) {
+        const oldNode = state.room.nodesById[msg.id];
+        if (oldNode && oldNode.parentNode) {
+          const container = dom.roomStream;
+          const stick = nearBottom(container);
+          const nextNode = createChatNode(msg);
+          nextNode.dataset.msgId = msg.id;
+          nextNode.dataset.seq = String(msg.seq || 0);
+          if (state.room.cleared && Number(msg.seq || 0) <= state.room.clearedAtSeq) {
+            nextNode.classList.add("hidden");
+          }
+          oldNode.parentNode.replaceChild(nextNode, oldNode);
+          const idx = state.room.items.indexOf(oldNode);
+          if (idx >= 0) state.room.items[idx] = nextNode;
+          state.room.nodesById[msg.id] = nextNode;
+          if (stick) scrollToBottom(container);
+          updateRoomButtons();
+        }
+      }
+      return false;
+    }
     state.room.seen[msg.id] = true;
+    state.room.byId[msg.id] = msg;
 
     const container = dom.roomStream;
     const stick = nearBottom(container);
@@ -669,6 +792,7 @@
     if (pendingEcho) container.insertBefore(node, pendingEcho);
     else container.appendChild(node);
     state.room.items.push(node);
+    state.room.nodesById[msg.id] = node;
     if (stick) scrollToBottom(container);
     updateRoomButtons();
     return true;
@@ -696,11 +820,13 @@
       return;
     }
     state.room.seen[userMsg.id] = true;
+    state.room.byId[userMsg.id] = userMsg;
     echoEl.classList.remove("local-echo");
     echoEl.dataset.msgId = userMsg.id;
     echoEl.dataset.seq = String(userMsg.seq || 0);
     if (state.room.cleared && Number(userMsg.seq || 0) <= state.room.clearedAtSeq) echoEl.classList.add("hidden");
     state.room.items.push(echoEl);
+    state.room.nodesById[userMsg.id] = echoEl;
     updateRoomButtons();
   }
 
@@ -721,8 +847,15 @@
   async function pollRoomFeed(opts) {
     if (!state.session || !RELAY_URL) return;
     try {
-      const data = await api("/api/agent-chat/feed?after_seq=" + state.room.lastSeq + "&limit=200");
+      let data = await api("/api/agent-chat/feed?after_seq=" + state.room.lastSeq + "&limit=200");
+      if (state.room.lastSeq > 0 && (Number(data.latest_seq) || 0) < state.room.lastSeq) {
+        // 서버가 재시작되어 seq 가 초기화됨 → 처음부터 다시 동기화 (캐시는 그대로 유지·병합)
+        state.room.lastSeq = 0;
+        data = await api("/api/agent-chat/feed?after_seq=0&limit=200");
+      }
       const messages = data.messages || [];
+      // 서버 피드가 비어 있어도 캐시는 지우지 않는다: 병합만 한다
+      if (messages.length) mergeFeedCache(messages);
       messages.forEach(appendRoomMessage);
       if (messages.length >= 200 && data.has_more) {
         state.room.lastSeq = Math.max(state.room.lastSeq, Number(messages[messages.length - 1].seq) || 0);
@@ -845,7 +978,7 @@
     try {
       if (mode === "auto") {
         // 자동 회의: 릴레이 계약상 source 는 muse/pickle/gemini/all 만 허용.
-        // 자동 회의는 항상 1턴 '피클 AI'부터 시작한다 (office.py AUTO_ORDER_WITH_GEMINI = pickle → gemini → muse).
+        // 1턴 발언자는 서버가 메시지의 이름 호칭으로 정한다 (기본 피클 AI: 피클 → 제미나이 → 뮤즈).
         const res = await api("/api/muse-chat/send", {
           method: "POST",
           body: {
@@ -909,8 +1042,8 @@
   function updateRoomAutoHint() {
     if (!dom.roomAutoHint) return;
     dom.roomAutoHint.textContent = state.room.excludeGemini
-      ? "지금: 피클 → 뮤즈 2자 순환 (제미나이 제외 켜짐)"
-      : "지금: 피클 → 제미나이 → 뮤즈 3자 순환 (기본값)";
+      ? "기본: 피클 → 뮤즈 · '뮤즈야', '피클 먼저'라고 부르면 그 AI가 1턴 시작 (제미나이 제외 켜짐)"
+      : "기본: 피클 → 제미나이 → 뮤즈 · '뮤즈야', '제미나이 먼저'로 시작 순서 변경 가능";
   }
 
   function updateRoomComposerState() {
@@ -934,16 +1067,108 @@
     dom.roomInput.disabled = sending || !(RELAY_URL && state.session);
   }
 
+  // ================================================================ 탭 3: ⚙️ 프롬프트 (3명 공통 답변 규칙)
+  function updatePromptCounter() {
+    const len = dom.promptInput ? String(dom.promptInput.value || "").length : 0;
+    if (!dom.promptCounter) return;
+    dom.promptCounter.textContent = len.toLocaleString("ko-KR") + " / " + PROMPT_MAX.toLocaleString("ko-KR") + "자";
+    dom.promptCounter.classList.toggle("over", len > PROMPT_MAX);
+  }
+
+  function setPromptStatus(message, kind) {
+    if (!dom.promptStatus) return;
+    dom.promptStatus.textContent = message || "";
+    dom.promptStatus.className = "prompt-status" + (kind ? " " + kind : "");
+    dom.promptStatus.hidden = !message;
+  }
+
+  function updatePromptButtons() {
+    if (!dom.promptSaveBtn) return;
+    const ready = Boolean(RELAY_URL && state.session) && !state.prompt.saving;
+    dom.promptSaveBtn.disabled = !ready;
+    dom.promptResetBtn.disabled = !ready || state.prompt.isDefault;
+    dom.promptInput.disabled = !(RELAY_URL && state.session) || state.prompt.saving;
+    dom.promptSaveBtn.textContent = state.prompt.saving ? "저장 중…" : "저장";
+  }
+
+  function applyPromptData(data) {
+    const payload = data || {};
+    state.prompt.loaded = true;
+    state.prompt.isDefault = payload.is_default !== false;
+    if (dom.promptInput) {
+      dom.promptInput.maxLength = PROMPT_MAX;
+      dom.promptInput.value = String(payload.prompt || "");
+    }
+    if (dom.promptState) {
+      dom.promptState.textContent = state.prompt.isDefault ? "기본값 사용 중" : "사용자 설정 사용 중";
+    }
+    updatePromptCounter();
+    updatePromptButtons();
+  }
+
+  async function loadPrompt(opts) {
+    if (!state.session || !RELAY_URL) {
+      updatePromptButtons();
+      return;
+    }
+    try {
+      const data = await api("/api/settings/prompt");
+      applyPromptData(data);
+      if (!(opts && opts.silent)) setPromptStatus("", "");
+    } catch (err) {
+      if (err.status !== 401) {
+        setPromptStatus("프롬프트를 불러오지 못했어요: " + err.message, "error");
+      }
+    }
+  }
+
+  async function savePrompt(shouldReset) {
+    if (state.prompt.saving || !state.session) return;
+    const text = shouldReset ? "" : String(dom.promptInput.value || "").trim();
+    if (!shouldReset && text.length > PROMPT_MAX) {
+      setPromptStatus("프롬프트는 최대 " + PROMPT_MAX.toLocaleString("ko-KR") + "자까지 입력할 수 있어요.", "error");
+      return;
+    }
+    state.prompt.saving = true;
+    updatePromptButtons();
+    try {
+      const body = shouldReset ? { reset: true } : { prompt: text };
+      const data = await api("/api/settings/prompt", { method: "POST", body: body });
+      applyPromptData(data);
+      let message; // 제미나이에는 바로 주입, 피클·뮤즈는 대기 항목의 system_prompt 로 전달
+      if (data.is_default) {
+        message = shouldReset || !text ? "기본값으로 복원했어요." : "빈 내용이라 기본값으로 복원했어요.";
+      } else {
+        message = "저장했어요. 이제 3명 AI가 새 프롬프트를 따라요.";
+      }
+      setPromptStatus(message, "ok");
+      showToast(message);
+    } catch (err) {
+      if (err.status !== 401) {
+        setPromptStatus("저장하지 못했어요: " + err.message, "error");
+        showToast(err.message);
+      }
+    } finally {
+      state.prompt.saving = false;
+      updatePromptButtons();
+    }
+  }
+
   // ================================================================ 탭 전환
   function setTabVisual(tab) {
-    state.tab = tab === "room" ? "room" : "directives";
+    state.tab = tab === "room" ? "room" : tab === "prompt" ? "prompt" : "directives";
     const isDir = state.tab === "directives";
+    const isRoom = state.tab === "room";
+    const isPrompt = state.tab === "prompt";
     dom.tabBtnDirectives.classList.toggle("active", isDir);
-    dom.tabBtnRoom.classList.toggle("active", !isDir);
+    dom.tabBtnRoom.classList.toggle("active", isRoom);
+    dom.tabBtnPrompt.classList.toggle("active", isPrompt);
     dom.tabBtnDirectives.setAttribute("aria-selected", String(isDir));
-    dom.tabBtnRoom.setAttribute("aria-selected", String(!isDir));
+    dom.tabBtnRoom.setAttribute("aria-selected", String(isRoom));
+    dom.tabBtnPrompt.setAttribute("aria-selected", String(isPrompt));
     dom.tabDirectives.hidden = !isDir;
-    dom.tabRoom.hidden = isDir;
+    dom.tabRoom.hidden = !isRoom;
+    dom.tabPrompt.hidden = !isPrompt;
   }
 
   function switchTab(tab) {
@@ -951,6 +1176,8 @@
     if (state.tab === "room") {
       pollRoomFeed({ silent: true });
       scrollToBottom(dom.roomStream);
+    } else if (state.tab === "prompt") {
+      loadPrompt({ silent: true });
     } else {
       pollDirectiveReplies({ silent: true });
     }
@@ -1119,6 +1346,8 @@
     dom.roomStream.textContent = "";
     if (dom.roomEmpty) dom.roomStream.appendChild(dom.roomEmpty);
     state.directiveSeen = Object.create(null);
+    state.directiveById = Object.create(null);
+    state.directiveNodesById = Object.create(null);
     state.pendingMap = new Map();
     state.lastSeq = 0;
     const roomPrefs = {
@@ -1130,6 +1359,8 @@
     state.room = {
       items: [],
       seen: Object.create(null),
+      byId: Object.create(null),
+      nodesById: Object.create(null),
       lastSeq: 0,
       loaded: false,
       cleared: false,
@@ -1147,6 +1378,26 @@
     updateRoomButtons();
     updateComposerState();
 
+    // ⚙️ 프롬프트 탭 초기화 (탭을 열 때 GET /api/settings/prompt 로 불러온다)
+    state.prompt = { loaded: false, isDefault: true, saving: false };
+    setPromptStatus("", "");
+    if (dom.promptInput) dom.promptInput.value = "";
+    if (dom.promptState) dom.promptState.textContent = "";
+    updatePromptCounter();
+    updatePromptButtons();
+
+    // 에이전트 채팅방 피드 캐시(localStorage) — 서버 응답을 기다리지 않고 바로 표시
+    const cachedFeed = loadFeedCache();
+    if (cachedFeed.length) {
+      cachedFeed.forEach((msg) => {
+        appendRoomMessage(msg);
+        addDirectiveMessage(msg);
+      });
+      scrollToBottom(dom.roomStream);
+      scrollToBottom(dom.directiveStream);
+      updateDirectiveEmpty();
+    }
+
     await loadInitialFeed();
     startPolling();
     verifySession();
@@ -1156,6 +1407,12 @@
   function bindControls() {
     dom.tabBtnDirectives.addEventListener("click", () => switchTab("directives"));
     dom.tabBtnRoom.addEventListener("click", () => switchTab("room"));
+    dom.tabBtnPrompt.addEventListener("click", () => switchTab("prompt"));
+
+    // ⚙️ 프롬프트 탭: 글자 수 카운터 · 저장 · 기본값 복원
+    dom.promptInput.addEventListener("input", updatePromptCounter);
+    dom.promptSaveBtn.addEventListener("click", () => savePrompt(false));
+    dom.promptResetBtn.addEventListener("click", () => savePrompt(true));
 
     // 탭 1 대상 선택
     Array.prototype.forEach.call(dom.targetPills.querySelectorAll("[data-target]"), (btn) => {
@@ -1247,8 +1504,16 @@
     dom.mainApp = $("#main-app");
     dom.tabBtnDirectives = $("#tabbtn-directives");
     dom.tabBtnRoom = $("#tabbtn-room");
+    dom.tabBtnPrompt = $("#tabbtn-prompt");
     dom.tabDirectives = $("#tab-directives");
     dom.tabRoom = $("#tab-room");
+    dom.tabPrompt = $("#tab-prompt");
+    dom.promptInput = $("#prompt-input");
+    dom.promptCounter = $("#prompt-counter");
+    dom.promptState = $("#prompt-state");
+    dom.promptSaveBtn = $("#prompt-save-btn");
+    dom.promptResetBtn = $("#prompt-reset-btn");
+    dom.promptStatus = $("#prompt-status");
     dom.targetRow = $("#target-row");
     dom.targetPills = $("#target-pills");
     dom.directiveStream = $("#directive-stream");
