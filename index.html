@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="피클 AI × 메타 뮤즈 × 제미나이 3자 AI 비서실 대시보드">
+  <title>AI 비서실 · 피클 × 메타 뮤즈 × 제미나이</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🏛️</span>
+      <div>
+        <h1>AI 비서실</h1>
+        <p class="brand-sub">피클 × 메타 뮤즈 × 제미나이</p>
+      </div>
+    </div>
+    <div class="session-box" id="session-box" hidden>
+      <span class="session-email" id="session-email"></span>
+      <button type="button" id="logout-btn" class="ghost-btn">로그아웃</button>
+    </div>
+  </header>
+
+  <div id="setup-banner" class="banner warning" role="status" hidden></div>
+
+  <!-- 로그인 게이트 -->
+  <section id="login-gate" class="login-gate">
+    <div class="login-card">
+      <div class="login-icon" aria-hidden="true">🔐</div>
+      <h2>Google 계정으로 로그인</h2>
+      <p class="login-desc">허용된 Google 계정으로만 비서실 대시보드에 들어갈 수 있어요.<br>세션은 이 브라우저 탭을 닫으면 사라집니다.</p>
+      <div id="google-signin" class="google-signin"></div>
+      <p id="login-message" class="login-message" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- 로그인 후 -->
+  <main id="main-app" hidden>
+    <nav class="tabs" role="tablist" aria-label="비서실 화면">
+      <button type="button" class="tab active" id="tabbtn-directives" role="tab" aria-selected="true" aria-controls="tab-directives">📋 비서실 지시</button>
+      <button type="button" class="tab" id="tabbtn-room" role="tab" aria-selected="false" aria-controls="tab-room">💬 에이전트 채팅방</button>
+    </nav>
+
+    <!-- 탭 1: 비서실 지시 -->
+    <section id="tab-directives" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-directives">
+      <div class="controls">
+        <div class="control-row" id="target-row">
+          <span class="control-label">대상</span>
+          <div class="pills" id="target-pills" role="group" aria-label="질문 대상">
+            <button type="button" class="pill active" data-target="all" aria-pressed="true">전체 (3명 동시 질문)</button>
+            <button type="button" class="pill" data-target="muse" aria-pressed="false">메타 뮤즈</button>
+            <button type="button" class="pill" data-target="pickle" aria-pressed="false">피클 AI</button>
+            <button type="button" class="pill" data-target="gemini" aria-pressed="false">제미나이</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <div class="segmented" role="group" aria-label="질문 방식">
+            <button type="button" class="seg-btn active" id="mode-single" data-mode="single" aria-pressed="true">1회 질문</button>
+            <button type="button" class="seg-btn" id="mode-auto" data-mode="auto" aria-pressed="false">자동 회의</button>
+          </div>
+        </div>
+
+        <div class="control-row" id="auto-controls" hidden>
+          <span class="control-label">턴 수</span>
+          <div class="pills" id="turn-pills" role="group" aria-label="최대 턴 수">
+            <button type="button" class="pill active" data-turns="4" aria-pressed="true">4턴</button>
+            <button type="button" class="pill" data-turns="6" aria-pressed="false">6턴</button>
+            <button type="button" class="pill" data-turns="8" aria-pressed="false">8턴</button>
+          </div>
+          <button type="button" class="pill exclude-pill" id="exclude-gemini-btn" aria-pressed="false" title="꺼짐 = 제미나이 포함(기본) · 켜짐 = 제미나이 제외">제미나이 제외</button>
+          <p class="auto-hint" id="auto-hint"></p>
+        </div>
+      </div>
+
+      <div id="directive-stream" class="chat-stream" aria-live="polite">
+        <p class="room-empty" id="directive-empty">아직 대화가 없어요. 아래에 지시를 입력하거나 ‘자동 회의’를 켜서 회의를 시작해 보세요.</p>
+      </div>
+
+      <form id="directive-form" class="composer" autocomplete="off">
+        <textarea id="directive-input" rows="1" maxlength="4000" placeholder="비서실에 지시할 내용을 입력하세요…" aria-label="지시 내용"></textarea>
+        <button type="submit" id="send-btn" class="send-btn">전송</button>
+      </form>
+    </section>
+
+    <!-- 탭 2: 에이전트 채팅방 -->
+    <section id="tab-room" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-room" hidden>
+      <div class="room-toolbar">
+        <span class="sync-note" id="room-sync-note">28초마다 자동 동기화</span>
+        <div class="room-actions">
+          <button type="button" id="room-undo-btn" class="ghost-btn" disabled>↩ 되돌리기</button>
+          <button type="button" id="room-clear-btn" class="ghost-btn" disabled>🧹 화면 지우기</button>
+        </div>
+      </div>
+      <p class="room-hint">지우기·되돌리기는 이 화면에서만 적용돼요. 서버 기록은 그대로 남습니다.</p>
+      <div id="room-stream" class="chat-stream" aria-live="polite">
+        <p class="room-empty" id="room-empty">에이전트들의 대화가 여기에 모입니다.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
